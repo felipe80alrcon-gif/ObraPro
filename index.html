@@ -1568,16 +1568,14 @@
 <div class="modal-backdrop" id="photo-edit-modal" role="dialog" aria-label="Editar reporte fotográfico">
   <div class="modal" style="max-width:460px;">
     <div class="modal-title">
-      <span>✏️ Editar Reporte de Foto</span>
+      <span>✏️ Editar Reporte de Fotos <span id="pe-count-lbl" class="badge badge-blue" style="margin-left:6px;">0/10</span></span>
       <button type="button" class="btn btn-sm" id="btn-close-photo-edit">Cerrar</button>
     </div>
-    <div style="text-align:center;margin-bottom:10px;background:#0f172a;border-radius:12px;padding:8px;border:1px solid var(--border);">
-      <img id="pe-preview" src="" alt="Vista previa" style="max-width:100%;max-height:210px;border-radius:8px;object-fit:contain;">
-    </div>
+    <div id="pe-gallery" style="display:flex;flex-wrap:wrap;gap:8px;min-height:68px;max-height:220px;overflow-y:auto;margin-bottom:10px;background:#0f172a;border-radius:12px;padding:8px;border:1px solid var(--border);align-items:center;justify-content:flex-start;"></div>
     <div class="row" style="gap:6px;margin-bottom:12px;flex-wrap:wrap;justify-content:center;">
-      <label class="btn btn-sm btn-primary">📷 Reemplazar (Cámara)<input type="file" id="pe-rep-cam" accept="image/*" capture="environment" class="hidden"></label>
-      <label class="btn btn-sm btn-blue">🖼 Reemplazar (Galería)<input type="file" id="pe-rep-gal" accept="image/*" class="hidden"></label>
-      <button type="button" class="btn btn-sm btn-red" id="pe-clear-img">Quitar solo foto</button>
+      <label class="btn btn-sm btn-primary">📷 + Cámara<input type="file" id="pe-rep-cam" accept="image/*" capture="environment" class="hidden"></label>
+      <label class="btn btn-sm btn-blue">🖼 + Galería (hasta 10)<input type="file" id="pe-rep-gal" accept="image/*" multiple class="hidden"></label>
+      <button type="button" class="btn btn-sm btn-red" id="pe-clear-img">Quitar todas</button>
     </div>
     <div class="grid-2" style="margin-bottom:10px;">
       <label class="field">Fecha<input type="date" id="pe-date"></label>
@@ -2520,10 +2518,16 @@
     const lastW = getWeekKey(lastD.toISOString().slice(0,10));
     return (state.photos || []).filter(p => filter === 'all' ? true : (filter === 'this' ? getWeekKey(p.date) === todayW : getWeekKey(p.date) === lastW));
   }
+  const MAX_REPORT_PHOTOS = 10;
   let editingPhotoId = null;
-  let pePendingBlob = null;
-  let pePendingDataUrl = null;
-  let pePendingClearImg = false;
+  let peDraftImgs = []; // Array of { fileId, dataUrl, size, blob? }
+
+  function getPhotoReportImgs(p) {
+    if (!p) return [];
+    if (Array.isArray(p.imgs) && p.imgs.length) return p.imgs.slice(0, MAX_REPORT_PHOTOS);
+    if (p.dataUrl || p.fileId) return [{ fileId: p.fileId || '', dataUrl: p.dataUrl || '', size: p.size || 0 }];
+    return [];
+  }
 
   function ensureFotoDateDefault() {
     const fd = document.getElementById('foto-date');
@@ -2547,40 +2551,99 @@
     img.src = url;
   }
 
+  function renderPeDraftGallery() {
+    const gal = document.getElementById('pe-gallery');
+    const lbl = document.getElementById('pe-count-lbl');
+    if (lbl) lbl.textContent = `${peDraftImgs.length}/${MAX_REPORT_PHOTOS}`;
+    if (!gal) return;
+    if (!peDraftImgs.length) {
+      gal.innerHTML = `<div style="width:100%;text-align:center;font-size:12px;color:var(--muted);padding:14px 0;">Sin fotos en este reporte. Puedes agregar hasta ${MAX_REPORT_PHOTOS}.</div>`;
+      return;
+    }
+    gal.innerHTML = peDraftImgs.map((im, i) => `
+      <div style="position:relative;width:74px;height:74px;border-radius:10px;overflow:hidden;border:1px solid var(--border);background:#1e293b;flex-shrink:0;">
+        <img data-pe-idx="${i}" src="${im.dataUrl ? esc(im.dataUrl) : ''}" alt="Foto ${i+1}" style="width:100%;height:100%;object-fit:cover;cursor:zoom-in;" onclick="previewPeDraft(${i})">
+        <button type="button" onclick="removePeDraftImg(${i})" style="position:absolute;top:2px;right:2px;width:20px;height:20px;border-radius:50%;border:none;background:rgba(220,38,38,0.92);color:#fff;font-size:12px;font-weight:900;cursor:pointer;line-height:1;">×</button>
+      </div>`).join('');
+    peDraftImgs.forEach((im, i) => {
+      if (!im.dataUrl && im.fileId) {
+        getObjectUrlForFile(im.fileId).then(u => {
+          const el = gal.querySelector(`img[data-pe-idx="${i}"]`);
+          if (el && u) el.src = u;
+        }).catch(() => {});
+      }
+    });
+  }
+  window.removePeDraftImg = i => {
+    peDraftImgs.splice(i, 1);
+    renderPeDraftGallery();
+  };
+  window.previewPeDraft = async i => {
+    const srcs = [];
+    for (const im of peDraftImgs) {
+      let s = im.dataUrl || '';
+      if (!s && im.fileId) { try { s = await getObjectUrlForFile(im.fileId) || ''; } catch {} }
+      if (s) srcs.push(s);
+    }
+    if (srcs.length && typeof openBnoteImgModal === 'function') openBnoteImgModal(srcs, Math.min(i, srcs.length - 1), 'Vista previa del reporte');
+  };
+
   function renderPhotos() {
     ensureFotoDateDefault();
     const list = getFilteredPhotos(), grid = document.getElementById('foto-grid');
     if (!list.length) { grid.innerHTML = `<div style="font-size:12px;color:var(--muted);">No hay fotos en esta semana.</div>`; return; }
-    grid.innerHTML = list.map(p => `<div class="photo-card">
-      ${(p.dataUrl || p.fileId)
-        ? `<img data-photo-img="${esc(p.id)}" src="${p.dataUrl ? esc(p.dataUrl) : ''}" alt="Foto obra" style="background:#334155;cursor:zoom-in;" onclick="openSinglePhotoModal('${esc(p.id)}')">`
-        : `<div style="height:120px;display:flex;align-items:center;justify-content:center;background:#1e293b;color:var(--muted);font-size:11px;cursor:pointer;" onclick="openPhotoEditModal('${esc(p.id)}')">📷 Sin foto · Toca para subir</div>`}
-      <div style="padding:8px;font-size:11px;">
-        <div class="row" style="justify-content:space-between;align-items:flex-start;gap:4px;">
-          <strong style="min-width:0;flex:1;">${esc(p.edif)} · ${esc(p.niv)} · ${esc(p.fach)}</strong>
-          <div class="row" style="gap:3px;flex-shrink:0;">
-            <button type="button" class="btn btn-sm" style="min-height:24px;padding:2px 6px;" title="Editar fecha, datos o reemplazar foto" onclick="openPhotoEditModal('${esc(p.id)}')">✏️</button>
-            <button type="button" class="btn btn-sm btn-red" style="min-height:24px;padding:2px 6px;" onclick="delPhoto('${esc(p.id)}')">×</button>
-          </div>
+    grid.innerHTML = list.map(p => {
+      const imgs = getPhotoReportImgs(p);
+      const first = imgs[0];
+      const extraCnt = imgs.length > 1 ? imgs.length - 1 : 0;
+      const totalSize = imgs.reduce((a, b) => a + (Number(b.size) || 0), 0) || p.size || 0;
+      return `<div class="photo-card">
+        <div style="position:relative;">
+          ${first
+            ? `<img data-photo-img="${esc(p.id)}" src="${first.dataUrl ? esc(first.dataUrl) : ''}" alt="Foto obra" style="background:#334155;cursor:zoom-in;" onclick="openSinglePhotoModal('${esc(p.id)}')">`
+            : `<div style="height:120px;display:flex;align-items:center;justify-content:center;background:#1e293b;color:var(--muted);font-size:11px;cursor:pointer;" onclick="openPhotoEditModal('${esc(p.id)}')">📷 Sin foto · Toca para subir</div>`}
+          ${extraCnt > 0 ? `<span style="position:absolute;bottom:6px;right:6px;background:rgba(15,23,42,0.88);color:#facc15;font-size:11px;font-weight:900;padding:2px 7px;border-radius:999px;border:1px solid #facc15;pointer-events:none;">+${extraCnt} (${imgs.length}/10)</span>` : ''}
         </div>
-        <div style="color:var(--muted);margin-top:2px;">${esc(p.date)} · ${esc(p.etapa)}${p.size ? ' · ' + fmtBytes(p.size) : ''}</div>
-      </div>
-    </div>`).join('');
-    list.forEach(p => { if (p.fileId) getObjectUrlForFile(p.fileId).then(u => { const el = grid.querySelector(`img[data-photo-img="${p.id}"]`); if (el && u) el.src = u; }).catch(() => {}); });
+        <div style="padding:8px;font-size:11px;">
+          <div class="row" style="justify-content:space-between;align-items:flex-start;gap:4px;">
+            <strong style="min-width:0;flex:1;">${esc(p.edif)} · ${esc(p.niv)} · ${esc(p.fach)}</strong>
+            <div class="row" style="gap:3px;flex-shrink:0;">
+              <button type="button" class="btn btn-sm" style="min-height:24px;padding:2px 6px;" title="Editar fecha, datos o agregar/quitar fotos (máx. 10)" onclick="openPhotoEditModal('${esc(p.id)}')">✏️</button>
+              <button type="button" class="btn btn-sm btn-red" style="min-height:24px;padding:2px 6px;" onclick="delPhoto('${esc(p.id)}')">×</button>
+            </div>
+          </div>
+          <div style="color:var(--muted);margin-top:2px;">${esc(p.date)} · ${esc(p.etapa)}${imgs.length ? ` · ${imgs.length} foto${imgs.length>1?'s':''}` : ''}${totalSize ? ' · ' + fmtBytes(totalSize) : ''}</div>
+        </div>
+      </div>`;
+    }).join('');
+    list.forEach(p => {
+      const first = getPhotoReportImgs(p)[0];
+      if (first && first.fileId) {
+        getObjectUrlForFile(first.fileId).then(u => {
+          const el = grid.querySelector(`img[data-photo-img="${p.id}"]`);
+          if (el && u) el.src = u;
+        }).catch(() => {});
+      }
+    });
   }
   window.openSinglePhotoModal = async id => {
     const p = (state.photos || []).find(x => x.id === id);
     if (!p) return;
-    let src = p.dataUrl || '';
-    if (p.fileId) { try { const u = await getObjectUrlForFile(p.fileId); if (u) src = u; } catch {} }
-    if (src && typeof openBnoteImgModal === 'function') openBnoteImgModal([src], 0, `${p.edif} · ${p.niv} · ${p.etapa}`);
+    const imgs = getPhotoReportImgs(p);
+    const srcs = [];
+    for (const im of imgs) {
+      let s = im.dataUrl || '';
+      if (im.fileId) { try { const u = await getObjectUrlForFile(im.fileId); if (u) s = u; } catch {} }
+      if (s) srcs.push(s);
+    }
+    if (srcs.length && typeof openBnoteImgModal === 'function') openBnoteImgModal(srcs, 0, `${p.edif} · ${p.niv} · ${p.etapa} (${p.date})`);
     else openPhotoEditModal(id);
   };
-  window.openPhotoEditModal = async id => {
+  window.openPhotoEditModal = id => {
     const p = (state.photos || []).find(x => x.id === id);
     if (!p) return;
     editingPhotoId = id;
-    pePendingBlob = null; pePendingDataUrl = null; pePendingClearImg = false;
+    peDraftImgs = getPhotoReportImgs(p).map(im => ({ fileId: im.fileId || '', dataUrl: im.dataUrl || '', size: im.size || 0 }));
     const fillSel = (selId, arr, val) => {
       const el = document.getElementById(selId); if (!el) return;
       const opts = Array.from(new Set([...(arr || []), val].filter(Boolean)));
@@ -2592,37 +2655,37 @@
     fillSel('pe-fach', state.fachadas, p.fach);
     document.getElementById('pe-date').value = p.date || new Date().toISOString().slice(0, 10);
     document.getElementById('pe-etapa').value = p.etapa || '';
-    const prev = document.getElementById('pe-preview');
-    prev.src = p.dataUrl || '';
-    prev.style.display = (p.dataUrl || p.fileId) ? 'inline-block' : 'none';
-    if (p.fileId) {
-      try { const u = await getObjectUrlForFile(p.fileId); if (u && editingPhotoId === id) { prev.src = u; prev.style.display = 'inline-block'; } } catch {}
-    }
+    renderPeDraftGallery();
     document.getElementById('photo-edit-modal').classList.add('open');
   };
   function closePhotoEditModal() {
-    editingPhotoId = null; pePendingBlob = null; pePendingDataUrl = null; pePendingClearImg = false;
+    editingPhotoId = null; peDraftImgs = [];
     document.getElementById('photo-edit-modal').classList.remove('open');
   }
   document.getElementById('btn-close-photo-edit').addEventListener('click', closePhotoEditModal);
   document.getElementById('pe-cancel').addEventListener('click', closePhotoEditModal);
-  const handlePeReplace = e => {
-    const f = e.target.files && e.target.files[0]; e.target.value = '';
-    if (!f) return;
-    processPhotoFile(f, (blob, dataUrl) => {
-      pePendingBlob = blob; pePendingDataUrl = dataUrl; pePendingClearImg = false;
-      const prev = document.getElementById('pe-preview');
-      prev.src = dataUrl; prev.style.display = 'inline-block';
-      showToast('Foto lista · toca Guardar cambios');
+  const handlePeAddFiles = e => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (!files.length) return;
+    const room = MAX_REPORT_PHOTOS - peDraftImgs.length;
+    if (room <= 0) { showToast(`Límite alcanzado: máximo ${MAX_REPORT_PHOTOS} fotos por reporte`); return; }
+    const slice = files.slice(0, room);
+    if (files.length > room) showToast(`Solo se agregaron ${room} foto(s) (máx. ${MAX_REPORT_PHOTOS})`);
+    slice.forEach(f => {
+      processPhotoFile(f, (blob, dataUrl) => {
+        if (peDraftImgs.length >= MAX_REPORT_PHOTOS) return;
+        peDraftImgs.push({ fileId: '', dataUrl, size: blob ? blob.size : dataUrl.length, blob: blob || null });
+        renderPeDraftGallery();
+      });
     });
   };
-  document.getElementById('pe-rep-cam').addEventListener('change', handlePeReplace);
-  document.getElementById('pe-rep-gal').addEventListener('change', handlePeReplace);
+  document.getElementById('pe-rep-cam').addEventListener('change', handlePeAddFiles);
+  document.getElementById('pe-rep-gal').addEventListener('change', handlePeAddFiles);
   document.getElementById('pe-clear-img').addEventListener('click', () => {
-    pePendingBlob = null; pePendingDataUrl = ''; pePendingClearImg = true;
-    const prev = document.getElementById('pe-preview');
-    prev.src = ''; prev.style.display = 'none';
-    showToast('Foto quitada · toca Guardar cambios');
+    peDraftImgs = [];
+    renderPeDraftGallery();
+    showToast('Fotos quitadas · toca Guardar cambios');
   });
   document.getElementById('pe-delete-report').addEventListener('click', () => {
     if (!editingPhotoId) return;
@@ -2638,21 +2701,22 @@
     p.niv = document.getElementById('pe-niv').value || p.niv;
     p.fach = document.getElementById('pe-fach').value || p.fach;
     p.etapa = document.getElementById('pe-etapa').value.trim() || 'Avance';
-    if (pePendingClearImg) {
-      p.fileId = ''; p.dataUrl = ''; p.size = 0;
-    } else if (pePendingBlob || pePendingDataUrl) {
-      const fid = 'photo_' + uid();
-      if (pePendingBlob) {
-        try { await idbPut(fid, pePendingBlob, { name: fid + '.jpg', type: 'image/jpeg', size: pePendingBlob.size }); } catch {}
-        p.fileId = fid; p.size = pePendingBlob.size;
-      } else {
-        p.size = pePendingDataUrl.length;
+    const finalImgs = [];
+    for (const im of peDraftImgs.slice(0, MAX_REPORT_PHOTOS)) {
+      let fid = im.fileId || '';
+      if (im.blob) {
+        fid = 'photo_' + uid();
+        try { await idbPut(fid, im.blob, { name: fid + '.jpg', type: 'image/jpeg', size: im.blob.size }); } catch {}
       }
-      if (pePendingDataUrl) p.dataUrl = pePendingDataUrl;
+      finalImgs.push({ fileId: fid, dataUrl: im.dataUrl || '', size: im.size || (im.dataUrl ? im.dataUrl.length : 0) });
     }
+    p.imgs = finalImgs;
+    p.fileId = finalImgs[0] ? finalImgs[0].fileId : '';
+    p.dataUrl = finalImgs[0] ? finalImgs[0].dataUrl : '';
+    p.size = finalImgs.reduce((a, b) => a + (Number(b.size) || 0), 0);
     state.photos.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
     saveState(); renderPhotos(); updateDashboard(); closePhotoEditModal();
-    showToast('✓ Reporte fotográfico actualizado');
+    showToast(`✓ Reporte guardado (${finalImgs.length}/${MAX_REPORT_PHOTOS} fotos)`);
   });
   window.delPhoto = id => {
     const i = state.photos.findIndex(p => p.id === id); if (i < 0) return;
@@ -2662,8 +2726,17 @@
   };
   function handlePhotoFiles(files) {
     ensureFotoDateDefault();
+    const arr = Array.from(files || []).slice(0, MAX_REPORT_PHOTOS);
+    if ((files || []).length > MAX_REPORT_PHOTOS) showToast(`Máximo ${MAX_REPORT_PHOTOS} fotos por reporte`);
+    if (!arr.length) return;
     const chosenDate = document.getElementById('foto-date').value || new Date().toISOString().slice(0, 10);
-    Array.from(files).forEach(file => {
+    const edif = document.getElementById('foto-edif').value;
+    const niv = document.getElementById('foto-niv').value;
+    const fach = document.getElementById('foto-fach').value;
+    const etapa = document.getElementById('foto-etapa').value || 'Avance';
+    const collected = [];
+    let done = 0;
+    arr.forEach(file => {
       processPhotoFile(file, async (blob, fallbackDataUrl) => {
         const fileId = 'photo_' + uid();
         let savedSize = fallbackDataUrl.length;
@@ -2671,15 +2744,20 @@
           savedSize = blob.size;
           try { await idbPut(fileId, blob, { name: file.name || (fileId + '.jpg'), type: 'image/jpeg', size: blob.size }); } catch {}
         }
-        state.photos = state.photos || [];
-        state.photos.unshift({
-          id: uid(), fileId: blob ? fileId : '', dataUrl: fallbackDataUrl, size: savedSize,
-          date: chosenDate,
-          edif: document.getElementById('foto-edif').value, niv: document.getElementById('foto-niv').value,
-          fach: document.getElementById('foto-fach').value, etapa: document.getElementById('foto-etapa').value || 'Avance'
-        });
-        state.photos.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
-        saveState(); renderPhotos(); showToast(`Foto guardada segura (${fmtBytes(savedSize)})`);
+        collected.push({ fileId: blob ? fileId : '', dataUrl: fallbackDataUrl, size: savedSize });
+        done++;
+        if (done === arr.length) {
+          state.photos = state.photos || [];
+          const totalSize = collected.reduce((a, b) => a + (Number(b.size) || 0), 0);
+          state.photos.unshift({
+            id: uid(), imgs: collected,
+            fileId: collected[0] ? collected[0].fileId : '',
+            dataUrl: collected[0] ? collected[0].dataUrl : '',
+            size: totalSize, date: chosenDate, edif, niv, fach, etapa
+          });
+          state.photos.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+          saveState(); renderPhotos(); showToast(`Reporte guardado (${collected.length}/${MAX_REPORT_PHOTOS} fotos)`);
+        }
       });
     });
   }
@@ -3709,8 +3787,13 @@
     const list = getFilteredPhotos(); if (!list.length) { showToast('No hay fotos en esta semana'); return; }
     const cards = [];
     for (const p of list) {
-      const src = p.fileId ? await getObjectUrlForFile(p.fileId) : (p.dataUrl || '');
-      if (src) cards.push(`<div style="display:inline-block;width:46%;margin:1%;border:1px solid #ccc;padding:6px;vertical-align:top;"><img src="${src}" style="width:100%;height:150px;object-fit:cover;"><div><strong>${esc(p.edif)} ${esc(p.niv)} · ${esc(p.fach)}</strong> (${esc(p.date)})</div><div style="font-size:11px;color:#475569;">${esc(p.etapa)}</div></div>`);
+      const imgs = getPhotoReportImgs(p);
+      for (let idx = 0; idx < imgs.length; idx++) {
+        const im = imgs[idx];
+        let src = im.dataUrl || '';
+        if (im.fileId) { try { const u = await getObjectUrlForFile(im.fileId); if (u) src = u; } catch {} }
+        if (src) cards.push(`<div style="display:inline-block;width:46%;margin:1%;border:1px solid #ccc;padding:6px;vertical-align:top;"><img src="${src}" style="width:100%;height:150px;object-fit:cover;"><div><strong>${esc(p.edif)} ${esc(p.niv)} · ${esc(p.fach)}</strong> (${esc(p.date)})${imgs.length>1 ? ` · ${idx+1}/${imgs.length}` : ''}</div><div style="font-size:11px;color:#475569;">${esc(p.etapa)}</div></div>`);
+      }
     }
     openPrintPDF('Reporte Fotográfico de Obra', cards.join('') || '<p>Sin fotos.</p>');
   });
