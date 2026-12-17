@@ -572,6 +572,15 @@
     padding: 6px 10px; border-top: 1px solid var(--border); background: var(--bg-elev);
     display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px;
   }
+  .op-msg-actions {
+    display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px;
+  }
+  .op-act-btn {
+    border: 1px solid var(--accent); background: rgba(250,204,21,0.12); color: var(--text);
+    border-radius: 999px; padding: 4px 9px; font-size: 11px; font-weight: 800; cursor: pointer;
+  }
+  .op-act-btn:active { background: var(--accent); color: #111214; }
+  .op-mic-btn.listening { background: #ef4444 !important; color: #fff !important; border-color: #ef4444 !important; }
 </style>
 </head>
 <body>
@@ -968,9 +977,9 @@
         <label class="btn btn-primary">📷 Tomar Foto<input type="file" id="foto-cam-input" accept="image/*" capture="environment" class="hidden"></label>
         <label class="btn btn-blue">🖼 Subir Galería<input type="file" id="foto-gal-input" accept="image/*" multiple class="hidden"></label>
         <select id="foto-week-filter" style="max-width:220px;">
+          <option value="all" selected>Todas las fotos</option>
           <option value="this">Esta semana</option>
           <option value="last">Semana pasada</option>
-          <option value="all">Todas las fotos</option>
         </select>
       </div>
       <div class="photo-grid" id="foto-grid"></div>
@@ -1568,12 +1577,16 @@
   </div>
   <div class="op-chat-chips">
     <button type="button" class="op-chat-chip" data-opcmd="resumen">📊 Resumen hoy</button>
+    <button type="button" class="op-chat-chip" data-opcmd="__menu_prestamo">💸 Préstamo</button>
+    <button type="button" class="op-chat-chip" data-opcmd="__menu_falta">❌ Falta</button>
     <button type="button" class="op-chat-chip" data-opcmd="que falta en bodega">📦 Falta en bodega</button>
+    <button type="button" class="op-chat-chip" data-opcmd="__menu_vocab">🧠 Mi lenguaje</button>
     <button type="button" class="op-chat-chip" data-opcmd="ayuda">❓ Comandos</button>
   </div>
   <div class="op-chat-msgs" id="op-chat-msgs"></div>
   <form class="op-chat-form" id="op-chat-form">
-    <input type="text" id="op-chat-input" placeholder="Ej: préstamo 300 a..., falta a... hoy, nota urgente..." autocomplete="off">
+    <button type="button" class="btn btn-sm op-mic-btn" id="op-chat-mic" title="Hablar por voz">🎤</button>
+    <input type="text" id="op-chat-input" placeholder="Háblame normal o enséñame apodos..." autocomplete="off">
     <button type="submit" class="btn btn-sm btn-primary">Enviar</button>
   </form>
   <div class="op-chat-foot">
@@ -1920,22 +1933,28 @@
   }
 
   async function hydrateFromIdbIfNeeded() {
-    if (hasLocalSavedState) return;
     try {
       const rec = await idbGet(IDB_STATE_KEY);
       if (rec && rec.blob) {
         const txt = await rec.blob.text();
         if (txt) {
-          state = mergeLoadedState(JSON.parse(txt));
-          lastSavedSnap = getDataSnap(state);
-          initRender();
-          showToast('✓ Datos recuperados automáticamente desde memoria segura');
+          const idbParsed = JSON.parse(txt);
+          const idbTs = Number(idbParsed && idbParsed._savedAt) || 0;
+          const curTs = Number(state && state._savedAt) || 0;
+          if (!hasLocalSavedState || idbTs > curTs) {
+            state = mergeLoadedState(idbParsed);
+            lastSavedSnap = getDataSnap(state);
+            try { localStorage.setItem(STORAGE_KEY, txt); } catch {}
+            initRender();
+            showToast('✓ Datos y fotos sincronizados desde memoria segura');
+          }
         }
       }
     } catch {}
   }
 
   function saveState() {
+    state._savedAt = Date.now();
     const raw = JSON.stringify(state);
     try {
       if (!isUndoing) {
@@ -1953,7 +1972,7 @@
     } catch {
       mirrorStateToIdb(raw);
       updateDashboard();
-      showToast('Guardado en memoria interna (usa Guardar App .html o Respaldo .json para asegurar).');
+      showToast('Fotos y datos guardados en memoria amplia (IndexedDB)');
     }
   }
   function saveStateDebounced() {
@@ -2469,7 +2488,7 @@
     const list = getFilteredPhotos(), grid = document.getElementById('foto-grid');
     if (!list.length) { grid.innerHTML = `<div style="font-size:12px;color:var(--muted);">No hay fotos en esta semana.</div>`; return; }
     grid.innerHTML = list.map(p => `<div class="photo-card">
-      <img data-photo-img="${esc(p.id)}" src="${p.dataUrl ? esc(p.dataUrl) : ''}" alt="Foto obra" style="background:#334155;">
+      <img data-photo-img="${esc(p.id)}" src="${p.dataUrl ? esc(p.dataUrl) : ''}" alt="Foto obra" style="background:#334155;cursor:zoom-in;" onclick="openSinglePhotoModal('${esc(p.id)}')">
       <div style="padding:8px;font-size:11px;">
         <div class="row" style="justify-content:space-between;align-items:flex-start;">
           <strong>${esc(p.edif)} · ${esc(p.niv)} · ${esc(p.fach)}</strong>
@@ -2478,8 +2497,15 @@
         <div style="color:var(--muted);">${esc(p.date)} · ${esc(p.etapa)}${p.size ? ' · ' + fmtBytes(p.size) : ''}</div>
       </div>
     </div>`).join('');
-    list.forEach(p => { if (p.fileId) getObjectUrlForFile(p.fileId).then(u => { const el = grid.querySelector(`img[data-photo-img="${p.id}"]`); if (el && u) el.src = u; }); });
+    list.forEach(p => { if (p.fileId) getObjectUrlForFile(p.fileId).then(u => { const el = grid.querySelector(`img[data-photo-img="${p.id}"]`); if (el && u) el.src = u; }).catch(() => {}); });
   }
+  window.openSinglePhotoModal = async id => {
+    const p = (state.photos || []).find(x => x.id === id);
+    if (!p) return;
+    let src = p.dataUrl || '';
+    if (p.fileId) { try { const u = await getObjectUrlForFile(p.fileId); if (u) src = u; } catch {} }
+    if (src && typeof openBnoteImgModal === 'function') openBnoteImgModal([src], 0, `${p.edif} · ${p.niv} · ${p.etapa}`);
+  };
   window.delPhoto = id => {
     const i = state.photos.findIndex(p => p.id === id); if (i < 0) return;
     const p = state.photos.splice(i, 1)[0];
@@ -2491,19 +2517,30 @@
       const url = URL.createObjectURL(file), img = new Image();
       img.onload = () => {
         URL.revokeObjectURL(url);
-        const cv = document.createElement('canvas'), sc = Math.min(1, 1280 / img.width);
+        const cv = document.createElement('canvas'), sc = Math.min(1, 1280 / Math.max(1, img.width));
         cv.width = Math.round(img.width * sc); cv.height = Math.round(img.height * sc);
         cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+        // Miniatura segura persistente (sobrevive respaldos JSON y reinicios de navegador)
+        const tc = document.createElement('canvas'), tsc = Math.min(1, 720 / Math.max(1, img.width));
+        tc.width = Math.round(img.width * tsc); tc.height = Math.round(img.height * tsc);
+        tc.getContext('2d').drawImage(img, 0, 0, tc.width, tc.height);
+        let fallbackDataUrl = '';
+        try { fallbackDataUrl = tc.toDataURL('image/jpeg', 0.68); } catch {}
         cv.toBlob(async blob => {
-          if (!blob) return;
           const fileId = 'photo_' + uid();
-          await idbPut(fileId, blob, { name: file.name || (fileId + '.jpg'), type: 'image/jpeg', size: blob.size });
+          let savedSize = fallbackDataUrl.length;
+          if (blob) {
+            savedSize = blob.size;
+            try { await idbPut(fileId, blob, { name: file.name || (fileId + '.jpg'), type: 'image/jpeg', size: blob.size }); } catch {}
+          }
+          state.photos = state.photos || [];
           state.photos.unshift({
-            id: uid(), fileId, size: blob.size, date: new Date().toISOString().slice(0,10),
+            id: uid(), fileId: blob ? fileId : '', dataUrl: fallbackDataUrl, size: savedSize,
+            date: new Date().toISOString().slice(0,10),
             edif: document.getElementById('foto-edif').value, niv: document.getElementById('foto-niv').value,
             fach: document.getElementById('foto-fach').value, etapa: document.getElementById('foto-etapa').value || 'Avance'
           });
-          saveState(); renderPhotos(); showToast(`Foto guardada (${fmtBytes(blob.size)})`);
+          saveState(); renderPhotos(); showToast(`Foto guardada segura (${fmtBytes(savedSize)})`);
         }, 'image/jpeg', 0.8);
       };
       img.onerror = () => { URL.revokeObjectURL(url); showToast('Error al leer imagen'); };
@@ -3684,8 +3721,26 @@
   document.getElementById('plano-preview-input').addEventListener('change', async e => {
     const f = e.target.files[0]; if (!f) return; e.target.value = '';
     const p = state.planos[Number(document.getElementById('plano-select').value)||0]; if (!p) return;
-    const pid = 'prev_' + uid(); await idbPut(pid, f, { name:f.name, type:f.type||'image/jpeg', size:f.size });
-    p.versions[p.versions.length - 1].previewFileId = pid; saveState(); renderPlanoCanvas(); showToast('Vista previa guardada');
+    const pid = 'prev_' + uid();
+    try { await idbPut(pid, f, { name:f.name, type:f.type||'image/jpeg', size:f.size }); } catch {}
+    const ver = p.versions[p.versions.length - 1];
+    ver.previewFileId = pid;
+    if (f.type && f.type.startsWith('image/')) {
+      try {
+        const u = URL.createObjectURL(f), im = new Image();
+        im.onload = () => {
+          URL.revokeObjectURL(u);
+          const c = document.createElement('canvas'), sc = Math.min(1, 1100 / Math.max(1, im.width));
+          c.width = Math.round(im.width * sc); c.height = Math.round(im.height * sc);
+          c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+          try { ver.dataUrl = c.toDataURL('image/jpeg', 0.72); } catch {}
+          loadedBgKey = ''; saveState(); renderPlanoCanvas(); showToast('Vista previa guardada segura');
+        };
+        im.src = u;
+        return;
+      } catch {}
+    }
+    loadedBgKey = ''; saveState(); renderPlanoCanvas(); showToast('Vista previa guardada');
   });
   document.getElementById('plano-select').addEventListener('change', () => { loadedBgKey = ''; selectedStrokeIdx = -1; renderPlanoCanvas(); });
   document.querySelectorAll('[data-ptool]').forEach(btn => btn.addEventListener('click', () => {
@@ -4412,7 +4467,7 @@
     });
   }
 
-  // --- ASISTENTE FLOTANTE DE COMANDOS EN VIVO ---
+  // --- ASISTENTE FLOTANTE INTERACTIVO CON AUTO-APRENDIZAJE Y VOZ ---
   (function initObraProChat() {
     const fab = document.getElementById('op-chat-fab');
     const panel = document.getElementById('op-chat-panel');
@@ -4421,38 +4476,107 @@
     const inp = document.getElementById('op-chat-input');
     const btnClose = document.getElementById('op-chat-close');
     const btnUndo = document.getElementById('op-chat-undo');
+    const btnMic = document.getElementById('op-chat-mic');
     const btnGemini = document.getElementById('op-chat-gemini');
     if (!fab || !panel || !msgsEl) return;
 
     let lastUserText = '';
-    const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+    let ctxWorkerId = null;
+    let ctxMatId = null;
+    let pendingLearn = null; // { kind:'worker'|'material'|'intent', phrase, rawCmd, amt, dayIdx }
+    const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[¡!¿?.,]/g, ' ').replace(/\s+/g, ' ').trim();
 
-    function addMsg(role, text) {
+    function getMem() {
+      if (!state.chatMemory || typeof state.chatMemory !== 'object') {
+        state.chatMemory = { workers: {}, materials: {}, verbs: {}, phrases: {} };
+      }
+      state.chatMemory.workers = state.chatMemory.workers || {};
+      state.chatMemory.materials = state.chatMemory.materials || {};
+      state.chatMemory.verbs = state.chatMemory.verbs || {};
+      state.chatMemory.phrases = state.chatMemory.phrases || {};
+      return state.chatMemory;
+    }
+
+    function addMsg(role, text, actions) {
       const div = document.createElement('div');
       div.className = 'op-msg ' + role;
-      div.textContent = text;
+      const body = document.createElement('div');
+      body.textContent = text;
+      div.appendChild(body);
+      if (Array.isArray(actions) && actions.length) {
+        const actWrap = document.createElement('div');
+        actWrap.className = 'op-msg-actions';
+        actions.forEach(a => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'op-act-btn';
+          b.textContent = a.label;
+          b.addEventListener('click', () => { if (a.onClick) a.onClick(); });
+          actWrap.appendChild(b);
+        });
+        div.appendChild(actWrap);
+      }
       msgsEl.appendChild(div);
       msgsEl.scrollTop = msgsEl.scrollHeight;
     }
 
-    addMsg('bot', '¡Hola! Puedo modificar tus datos al instante sin cambiar de pantalla:\n• "préstamo 300 a [nombre]"\n• "extra 500 a [nombre]"\n• "falta a [nombre] hoy" o "asistencia a [nombre] lunes"\n• "entraron 10 [material]" / "salieron 5 [material]"\n• "nota urgente [texto]"\n• "resumen" o "qué falta en bodega"');
+    addMsg('bot', '¡Qué onda! Soy tu asistente interactivo y aprendo cómo hablas.\n• Háblame natural o usa el 🎤: "le solté 300 a...", "no vino... hoy", "llegaron 10 estuco", "nota urgente..."\n• Enséñame tu jerga: "cuando diga el jefe es...", "cuando diga pasta es redimix" o "cuando diga vale significa préstamo".', [
+      { label: '📊 Resumen', onClick: () => runCommand('resumen') },
+      { label: '💸 Préstamo rápido', onClick: () => openLoanPicker() },
+      { label: '❌ Marcar falta', onClick: () => openAbsentPicker() },
+      { label: '🧠 Qué has aprendido', onClick: () => showVocabulary() }
+    ]);
+
+    function applyLearnedVerbs(t) {
+      const mem = getMem();
+      let out = t;
+      for (const [k, v] of Object.entries(mem.phrases)) {
+        if (out === k) return v;
+      }
+      for (const [slang, canonical] of Object.entries(mem.verbs)) {
+        const re = new RegExp('\\b' + slang.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'g');
+        out = out.replace(re, canonical);
+      }
+      return out;
+    }
 
     function findWorker(query) {
       const q = norm(query);
-      if (!q) return null;
       const list = (state.attendance || []).filter(w => !w.fixed);
+      if (!list.length) return null;
+      if (!q && ctxWorkerId) return list.find(w => w.id === ctxWorkerId) || null;
+      if (!q) return null;
+      const mem = getMem();
+      // 1) Check learned worker aliases first
+      for (const [alias, targetName] of Object.entries(mem.workers)) {
+        if (q === alias || q.includes(alias)) {
+          const hit = list.find(w => norm(w.name) === norm(targetName) || norm(w.name).includes(norm(targetName)));
+          if (hit) return hit;
+        }
+      }
+      // 2) Exact or substring match
       let exact = list.find(w => norm(w.name) === q);
       if (exact) return exact;
       let incl = list.find(w => norm(w.name).includes(q) || q.includes(norm(w.name)));
       if (incl) return incl;
+      // 3) Token match
       const words = q.split(/\s+/).filter(t => t.length >= 3);
       return list.find(w => words.some(t => norm(w.name).includes(t))) || null;
     }
 
     function findMaterial(query) {
       const q = norm(query);
-      if (!q) return null;
       const list = state.bodega || [];
+      if (!list.length) return null;
+      if (!q && ctxMatId) return list.find(m => m.id === ctxMatId) || null;
+      if (!q) return null;
+      const mem = getMem();
+      for (const [alias, targetName] of Object.entries(mem.materials)) {
+        if (q === alias || q.includes(alias)) {
+          const hit = list.find(m => norm(m.name).includes(norm(targetName)));
+          if (hit) return hit;
+        }
+      }
       let incl = list.find(m => norm(m.name).includes(q) || q.includes(norm(m.name)));
       if (incl) return incl;
       const words = q.split(/\s+/).filter(t => t.length >= 3);
@@ -4470,27 +4594,168 @@
     }
     const DAY_LABELS = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'];
 
+    function openLoanPicker() {
+      const list = (state.attendance || []).filter(w => !w.fixed).slice(0, 12);
+      if (!list.length) { addMsg('bot', 'Tu lista de asistencia está vacía. Importa tu respaldo JSON o agrega trabajadores en Raya.'); return; }
+      addMsg('bot', '¿A quién le anotamos préstamo? Toca su nombre:', list.map(w => ({
+        label: w.name.split(' ')[0],
+        onClick: () => {
+          ctxWorkerId = w.id;
+          addMsg('bot', `¿Cuánto de préstamo para ${w.name}?`, [
+            { label: '+$100', onClick: () => applyLoan(w, 100, parseDayIdx('hoy')) },
+            { label: '+$200', onClick: () => applyLoan(w, 200, parseDayIdx('hoy')) },
+            { label: '+$500', onClick: () => applyLoan(w, 500, parseDayIdx('hoy')) },
+            { label: 'Poner en $0', onClick: () => applyLoan(w, 0, parseDayIdx('hoy')) }
+          ]);
+        }
+      })));
+    }
+
+    function openAbsentPicker() {
+      const list = (state.attendance || []).filter(w => !w.fixed).slice(0, 12);
+      if (!list.length) { addMsg('bot', 'No hay trabajadores cargados todavía.'); return; }
+      const dIdx = parseDayIdx('hoy');
+      addMsg('bot', `¿Quién faltó hoy (${DAY_LABELS[dIdx]})? Toca su nombre:`, list.map(w => ({
+        label: w.name.split(' ')[0],
+        onClick: () => applyAttendance(w, true, dIdx)
+      })));
+    }
+
+    function showVocabulary() {
+      const mem = getMem();
+      const lines = [];
+      Object.entries(mem.workers).forEach(([k, v]) => lines.push(`👷 "${k}" → ${v}`));
+      Object.entries(mem.materials).forEach(([k, v]) => lines.push(`📦 "${k}" → ${v}`));
+      Object.entries(mem.verbs).forEach(([k, v]) => lines.push(`💬 "${k}" → ${v}`));
+      Object.entries(mem.phrases).forEach(([k, v]) => lines.push(`⚡ "${k}" → ${v}`));
+      if (!lines.length) {
+        addMsg('bot', 'Todavía no me enseñas apodos propios. Prueba escribirme:\n• "cuando diga el jefe es [nombre]"\n• "cuando diga pasta es redimix"\n• "cuando diga vale significa préstamo"\nTambién aprendo solo cuando me dices un apodo nuevo y eliges a quién te refieres.');
+      } else {
+        addMsg('bot', `🧠 Tu vocabulario aprendido (${lines.length}):\n` + lines.join('\n'), [
+          { label: '🗑 Borrar vocabulario', onClick: () => { state.chatMemory = { workers:{}, materials:{}, verbs:{}, phrases:{} }; saveState(); addMsg('bot', 'Vocabulario reiniciado.'); } }
+        ]);
+      }
+    }
+
+    function applyLoan(w, amt, dIdx) {
+      ctxWorkerId = w.id;
+      if (amt === 0) w.loans = [0, 0, 0, 0, 0];
+      else {
+        w.loans = Array.isArray(w.loans) ? w.loans : [0, 0, 0, 0, 0];
+        w.loans[dIdx] = round2((Number(w.loans[dIdx]) || 0) + amt);
+      }
+      saveState(); renderAttendance(); updateDashboard();
+      const row = calcAttendance().rows.find(r => r.w.id === w.id);
+      addMsg('bot', amt === 0
+        ? `✅ Préstamos de ${w.name} puestos en $0.00. Neto: ${fmtMoney(row ? row.total : 0)}.`
+        : `✅ Anoté ${fmtMoney(amt)} de préstamo a ${w.name} (${DAY_LABELS[dIdx]}). Préstamo total: ${fmtMoney(row ? row.loanSum : amt)} · Neto: ${fmtMoney(row ? row.total : 0)}.`, [
+        { label: '+$100 más', onClick: () => applyLoan(w, 100, dIdx) },
+        { label: '↩ Deshacer', onClick: () => { if (typeof performUndo === 'function') performUndo(); addMsg('bot', '↩ Movimiento revertido.'); } }
+      ]);
+    }
+
+    function applyExtra(w, amt) {
+      ctxWorkerId = w.id;
+      w.extra = amt === 0 ? 0 : round2((Number(w.extra) || 0) + amt);
+      saveState(); renderAttendance(); updateDashboard();
+      const row = calcAttendance().rows.find(r => r.w.id === w.id);
+      addMsg('bot', `✅ Extra de ${w.name} actualizado a ${fmtMoney(w.extra)}. Nuevo neto: ${fmtMoney(row ? row.total : 0)}.`);
+    }
+
+    function applyAttendance(w, isAbsent, dIdx) {
+      ctxWorkerId = w.id;
+      w.days = Array.isArray(w.days) ? w.days : [0, 0, 0, 0, 0];
+      w.days[dIdx] = isAbsent ? 0 : 1;
+      saveState(); renderAttendance(); updateDashboard();
+      const row = calcAttendance().rows.find(r => r.w.id === w.id);
+      addMsg('bot', `✅ ${isAbsent ? 'Falta' : 'Asistencia'} marcada para ${w.name} (${DAY_LABELS[dIdx]}). Lleva ${row ? row.daysCount : 0}/5 días · Neto: ${fmtMoney(row ? row.total : 0)}.`, [
+        { label: isAbsent ? 'Cambiar a Asistió' : 'Cambiar a Falta', onClick: () => applyAttendance(w, !isAbsent, dIdx) }
+      ]);
+    }
+
+    function askToLearnWorker(unknownName, onResolved) {
+      const list = (state.attendance || []).filter(w => !w.fixed).slice(0, 10);
+      if (!list.length) { addMsg('bot', 'No tienes trabajadores registrados aún en la lista de asistencia.'); return; }
+      addMsg('bot', `No conozco a "${unknownName}" todavía. Toca quién es y lo guardo en mi memoria para siempre:`, list.map(w => ({
+        label: w.name,
+        onClick: () => {
+          const mem = getMem();
+          if (unknownName && unknownName.length >= 2) mem.workers[norm(unknownName)] = w.name;
+          saveState();
+          addMsg('bot', `🧠 ¡Aprendido! Cada vez que digas "${unknownName}" sabré que es ${w.name}.`);
+          onResolved(w);
+        }
+      })));
+    }
+
     function runCommand(raw) {
       const txt = String(raw || '').trim();
       if (!txt) return;
+      if (txt === '__menu_prestamo') { openLoanPicker(); return; }
+      if (txt === '__menu_falta') { openAbsentPicker(); return; }
+      if (txt === '__menu_vocab') { showVocabulary(); return; }
+
       lastUserText = txt;
       addMsg('usr', txt);
-      const t = norm(txt);
+      let t = norm(txt);
 
-      // 1. Ayuda
-      if (t === 'ayuda' || t === 'comandos' || t === 'help') {
-        addMsg('bot', 'Comandos rápidos:\n1) Préstamo: "préstamo 400 a Juan" o "quitar préstamo a Juan"\n2) Extra: "extra 500 a Juan"\n3) Asistencia: "falta a Juan hoy" / "asistencia a Juan martes"\n4) Bodega: "entraron 15 estuco" / "salieron 4 durock"\n5) Bitácora: "nota urgente revisar nivel 2"\n6) Consultas: "resumen", "qué falta en bodega"\n\nPara cambios de diseño o módulos nuevos, usa el botón "Abrir Gemini ↗" abajo.');
+      // 0. Enseñanza explícita: "cuando diga X es Y" / "X significa Y" / "apodo X = Y"
+      const mTeach = t.match(/^(?:cuando diga|ensena|aprende|apodo)?\s*(.+?)\s+(?:es|significa|quiere decir|=)\s+(.+)$/);
+      if (mTeach && (t.startsWith('cuando diga') || t.startsWith('ensena') || t.startsWith('aprende') || t.startsWith('apodo') || t.includes('significa') || t.includes('quiere decir'))) {
+        const alias = mTeach[1].replace(/^(?:que|el|la)\s+/, '').trim();
+        const target = mTeach[2].trim();
+        const mem = getMem();
+        const w = findWorker(target);
+        const mat = !w ? findMaterial(target) : null;
+        if (w) {
+          mem.workers[alias] = w.name; saveState();
+          addMsg('bot', `🧠 ¡Guardado! Cuando digas "${alias}" me referiré a ${w.name}.`);
+          return;
+        }
+        if (mat) {
+          mem.materials[alias] = mat.name; saveState();
+          addMsg('bot', `🧠 ¡Guardado! Cuando digas "${alias}" me referiré a ${mat.name}.`);
+          return;
+        }
+        if (['prestamo', 'extra', 'falta', 'asistencia', 'entraron', 'salieron', 'resumen', 'bodega'].some(k => target.includes(k))) {
+          mem.verbs[alias] = target; saveState();
+          addMsg('bot', `🧠 ¡Listo! Ya aprendí que "${alias}" significa "${target}". Pruébalo ahora.`);
+          return;
+        }
+        mem.phrases[alias] = target; saveState();
+        addMsg('bot', `🧠 ¡Aprendido! Guardé "${alias}" → "${target}" en tu vocabulario.`);
         return;
       }
 
-      // 2. Resumen general / estimación / raya
-      if (t.includes('resumen') || t.includes('como vamos') || t.includes('cuanto llevo') || t.includes('cuanto es de raya') || t.includes('sueldos') || t.includes('estimacion')) {
+      // Aplicar jerga aprendida + jerga natural de obra en México
+      t = applyLearnedVerbs(t);
+      t = t
+        .replace(/\b(le solte|le pase|le preste|adelanto|vale|prestado)\b/g, 'prestamo')
+        .replace(/\b(bono|velada|noche|chamba extra|tiempo extra)\b/g, 'extra')
+        .replace(/\b(no vino|falto|no llego|no se presento)\b/g, 'falta')
+        .replace(/\b(si vino|llego|chambeo|trabajo|asistio)\b/g, 'asistencia')
+        .replace(/\b(llegaron|trajeron|compramos|metieron|ingresaron)\b/g, 'entraron')
+        .replace(/\b(gastaron|usaron|sacaron|bajaron|se ocuparon)\b/g, 'salieron');
+
+      // 1. Vocabulario / Ayuda
+      if (t.includes('aprendido') || t.includes('vocabulario') || t.includes('mi lenguaje')) { showVocabulary(); return; }
+      if (t === 'ayuda' || t === 'comandos' || t === 'help') {
+        addMsg('bot', 'Puedes hablarme natural o tocar el 🎤:\n• "le solté 300 a [nombre]" (préstamo)\n• "bono 500 a [nombre]" (extra)\n• "no vino [nombre] hoy" (falta)\n• "llegaron 15 estuco" / "usaron 4 durock"\n• "nota urgente revisar nivel 3"\n• Enséñame tu jerga: "cuando diga el flaco es [nombre]"');
+        return;
+      }
+
+      // 2. Resumen / Corte / Balance
+      if (t.includes('resumen') || t.includes('como vamos') || t.includes('cuanto llevo') || t.includes('corte') || t.includes('cuanto es de raya') || t.includes('cuanto me falta') || t.includes('sueldos') || t.includes('estimacion')) {
         const est = calcEst(state.estCurrent);
         const att = calcAttendance();
         const diff = round2(est.net - att.totalRaya);
         const lowBod = (state.bodega || []).filter(m => Number(m.qty) <= Number(m.minQty)).length;
         const urg = (state.bitacoraNotes || []).filter(n => !n.done && n.stamp === 'urgente').length;
-        addMsg('bot', `📊 Resumen al momento:\n• Estimación actual (neto): ${fmtMoney(est.net)}\n• Sueldos / Raya semanal: ${fmtMoney(att.totalRaya)}\n• Balance: ${diff >= 0 ? 'Cubierto (+' + fmtMoney(diff) + ' a favor)' : 'Faltan ' + fmtMoney(Math.abs(diff))}\n• Préstamos: ${fmtMoney(att.totalLoans)} · Encargado: ${fmtMoney(att.felipePay)}\n• Bodega por pedir: ${lowBod} · Notas urgentes: ${urg}`);
+        addMsg('bot', `📊 Corte al momento:\n• Estimación actual (neto): ${fmtMoney(est.net)}\n• Sueldos por conseguir (Raya): ${fmtMoney(att.totalRaya)}\n• Balance: ${diff >= 0 ? 'Cubierto (+' + fmtMoney(diff) + ' a favor)' : 'Faltan ' + fmtMoney(Math.abs(diff))}\n• Préstamos: ${fmtMoney(att.totalLoans)} · Encargado: ${fmtMoney(att.felipePay)}\n• Bodega por pedir: ${lowBod} · Notas urgentes: ${urg}`, [
+          { label: '📊 Ir a Estimar', onClick: () => { switchTab('estimacion'); panel.classList.add('hidden'); } },
+          { label: '👷 Ir a Raya', onClick: () => { switchTab('asistencia'); panel.classList.add('hidden'); } },
+          { label: '📦 Ir a Bodega', onClick: () => { switchTab('bodega'); panel.classList.add('hidden'); } }
+        ]);
         return;
       }
 
@@ -4498,16 +4763,19 @@
       if ((t.includes('bodega') || t.includes('pedido') || t.includes('material')) && (t.includes('falta') || t.includes('pedir') || t.includes('bajo') || t.includes('lista'))) {
         const low = (state.bodega || []).filter(m => Number(m.qty) <= Number(m.minQty));
         if (!low.length) {
-          addMsg('bot', '📦 Toda la bodega está arriba del mínimo. No hay materiales urgentes por pedir.');
+          addMsg('bot', '📦 Toda tu bodega está arriba del mínimo. No urge pedir material.');
         } else {
           const lines = low.map(m => `• ${m.name}: quedan ${m.qty} ${m.unit} (mín. ${m.minQty})`);
-          addMsg('bot', `📦 Materiales por pedir (${low.length}):\n` + lines.join('\n'));
+          addMsg('bot', `📦 Materiales por pedir (${low.length}):\n` + lines.join('\n'), [
+            { label: '📋 Copiar pedido', onClick: () => { const b = document.getElementById('btn-bod-copy-order'); if (b) b.click(); } },
+            { label: '📝 Mandar a Bitácora', onClick: () => { const b = document.getElementById('btn-bod-to-bitacora'); if (b) b.click(); } }
+          ]);
         }
         return;
       }
 
       // 4. Nota en Bitácora
-      const mNote = txt.match(/^(?:nota|apunta|anota)(?:\s+(urgente|material))?[\s:]+(.+)$/i);
+      const mNote = txt.match(/^(?:nota|apunta|anota|recuerdame)(?:\s+(urgente|material))?[\s:]+(.+)$/i);
       if (mNote) {
         const stampRaw = norm(mNote[1] || '');
         const stamp = stampRaw === 'urgente' ? 'urgente' : stampRaw === 'material' ? 'material' : 'nota';
@@ -4518,7 +4786,9 @@
           text: body, done: false, date: new Date().toISOString().slice(0, 10), imgs: []
         });
         saveState(); renderBitacora(); updateDashboard();
-        addMsg('bot', `📝 Nota (${stamp.toUpperCase()}) guardada en Bitácora:\n"${body}"`);
+        addMsg('bot', `📝 Nota (${stamp.toUpperCase()}) guardada en Bitácora:\n"${body}"`, [
+          { label: '📝 Ver en Bitácora', onClick: () => { switchTab('bitacora'); panel.classList.add('hidden'); } }
+        ]);
         return;
       }
 
@@ -4527,22 +4797,16 @@
         const isClear = t.includes('quitar') || t.includes('borrar') || t.includes('limpiar') || t.includes('cero');
         const numM = t.match(/(\d+(?:\.\d+)?)/);
         const amt = isClear ? 0 : (numM ? Number(numM[1]) : null);
-        const namePart = t.replace(/ponle|agrega|quita|quitar|borra|borrar|limpiar|cero|prestamo|de|pesos|al|hoy|lunes|martes|miercoles|jueves|viernes|\$|\d+(?:\.\d+)?/g, ' ').replace(/\ba\b/g, ' ').trim();
-        const w = findWorker(namePart);
-        if (!w) { addMsg('bot', 'No encontré a ese trabajador en tu lista de asistencia. Escribe parte de su nombre exacto.'); return; }
-        if (amt === null) { addMsg('bot', 'Indica la cantidad del préstamo, por ejemplo: "préstamo 300 a ' + w.name + '".'); return; }
+        const namePart = t.replace(/ponle|pon|agrega|quita|quitar|borra|borrar|limpiar|cero|prestamo|de|pesos|al|hoy|lunes|martes|miercoles|jueves|viernes|\$|\d+(?:\.\d+)?/g, ' ').replace(/\ba\b|\bel\b|\bla\b/g, ' ').trim();
         const dIdx = parseDayIdx(t);
-        if (amt === 0) {
-          w.loans = [0, 0, 0, 0, 0];
-        } else {
-          w.loans = Array.isArray(w.loans) ? w.loans : [0, 0, 0, 0, 0];
-          w.loans[dIdx] = round2((Number(w.loans[dIdx]) || 0) + amt);
+        const w = findWorker(namePart);
+        if (amt === null) { openLoanPicker(); return; }
+        if (!w) {
+          if (namePart) askToLearnWorker(namePart, learnedW => applyLoan(learnedW, amt, dIdx));
+          else openLoanPicker();
+          return;
         }
-        saveState(); renderAttendance(); updateDashboard();
-        const row = calcAttendance().rows.find(r => r.w.id === w.id);
-        addMsg('bot', amt === 0
-          ? `✅ Préstamos de ${w.name} puestos en $0.00. Nuevo neto: ${fmtMoney(row ? row.total : 0)}.`
-          : `✅ Sumé ${fmtMoney(amt)} de préstamo a ${w.name} (${DAY_LABELS[dIdx]}). Préstamo total: ${fmtMoney(row ? row.loanSum : amt)} · Neto: ${fmtMoney(row ? row.total : 0)}.`);
+        applyLoan(w, amt, dIdx);
         return;
       }
 
@@ -4551,29 +4815,30 @@
         const isClear = t.includes('quitar') || t.includes('borrar') || t.includes('cero');
         const numM = t.match(/(\d+(?:\.\d+)?)/);
         const amt = isClear ? 0 : (numM ? Number(numM[1]) : null);
-        const namePart = t.replace(/ponle|agrega|suma|quita|quitar|borra|borrar|cero|extra|extras|de|pesos|al|\$|\d+(?:\.\d+)?/g, ' ').replace(/\ba\b/g, ' ').trim();
+        const namePart = t.replace(/ponle|pon|agrega|suma|quita|quitar|borra|borrar|cero|extra|extras|de|pesos|al|\$|\d+(?:\.\d+)?/g, ' ').replace(/\ba\b|\bel\b/g, ' ').trim();
         const w = findWorker(namePart);
-        if (!w) { addMsg('bot', 'No encontré a ese trabajador en tu lista de asistencia.'); return; }
-        if (amt === null) { addMsg('bot', 'Indica la cantidad del extra, por ejemplo: "extra 500 a ' + w.name + '".'); return; }
-        w.extra = amt === 0 ? 0 : round2((Number(w.extra) || 0) + amt);
-        saveState(); renderAttendance(); updateDashboard();
-        const row = calcAttendance().rows.find(r => r.w.id === w.id);
-        addMsg('bot', `✅ Extra de ${w.name} actualizado a ${fmtMoney(w.extra)}. Nuevo neto: ${fmtMoney(row ? row.total : 0)}.`);
+        if (amt === null) { addMsg('bot', '¿Cuánto de extra? Ejemplo: "extra 500 a [nombre]".'); return; }
+        if (!w) {
+          if (namePart) askToLearnWorker(namePart, learnedW => applyExtra(learnedW, amt));
+          else addMsg('bot', 'Dime el nombre o apodo del trabajador para el extra.');
+          return;
+        }
+        applyExtra(w, amt);
         return;
       }
 
       // 7. Falta / Asistencia por día
-      if (t.includes('falta') || t.includes('asistencia') || t.includes('asistio') || t.includes('vino')) {
+      if (t.includes('falta') || t.includes('asistencia')) {
         const isAbsent = t.includes('falta');
         const dIdx = parseDayIdx(t);
-        const namePart = t.replace(/ponle|pon|marca|marcar|falta|asistencia|asistio|vino|hoy|lunes|martes|miercoles|jueves|viernes|el|del|al/g, ' ').replace(/\ba\b/g, ' ').trim();
+        const namePart = t.replace(/ponle|pon|marca|marcar|falta|asistencia|hoy|lunes|martes|miercoles|jueves|viernes|el|del|al|y/g, ' ').replace(/\ba\b/g, ' ').trim();
         const w = findWorker(namePart);
-        if (!w) { addMsg('bot', 'No encontré a ese trabajador en tu lista de asistencia.'); return; }
-        w.days = Array.isArray(w.days) ? w.days : [0, 0, 0, 0, 0];
-        w.days[dIdx] = isAbsent ? 0 : 1;
-        saveState(); renderAttendance(); updateDashboard();
-        const row = calcAttendance().rows.find(r => r.w.id === w.id);
-        addMsg('bot', `✅ ${isAbsent ? 'Falta' : 'Asistencia'} marcada para ${w.name} el ${DAY_LABELS[dIdx]} (${row ? row.daysCount : 0}/5 días · Neto: ${fmtMoney(row ? row.total : 0)}).`);
+        if (!w) {
+          if (namePart) askToLearnWorker(namePart, learnedW => applyAttendance(learnedW, isAbsent, dIdx));
+          else openAbsentPicker();
+          return;
+        }
+        applyAttendance(w, isAbsent, dIdx);
         return;
       }
 
@@ -4586,20 +4851,65 @@
           const matPart = t.replace(/entraron|entro|salieron|salio|saca|mete|agrega|bodega|de|del|a|en|bultos|bulto|hojas|hoja|pzas|pza|cubetas|cubeta|cajas|caja|tramos|tramo|rollos|rollo|\d+(?:\.\d+)?/g, ' ').trim();
           const m = findMaterial(matPart);
           if (m) {
+            ctxMatId = m.id;
             const delta = isOut ? -qty : qty;
             m.qty = Math.max(0, round2((Number(m.qty) || 0) + delta));
             m.updatedAt = new Date().toISOString().slice(0, 10);
             state.bodegaMovs = state.bodegaMovs || [];
             state.bodegaMovs.unshift({ id: 'bm_' + uid(), itemId: m.id, itemName: m.name, delta, frente: 'Chat rápido', note: txt, date: new Date().toLocaleString('es-MX', { day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit' }) });
             saveState(); renderBodega(); updateDashboard();
-            addMsg('bot', `📦 ${isOut ? 'Salida' : 'Entrada'} registrada en ${m.name}: ${isOut ? '−' : '+'}${qty} ${m.unit}. Existencia actual: ${m.qty} ${m.unit}.`);
+            addMsg('bot', `📦 ${isOut ? 'Salida' : 'Entrada'} en ${m.name}: ${isOut ? '−' : '+'}${qty} ${m.unit}. Quedan: ${m.qty} ${m.unit}.`);
+            return;
+          }
+          const mats = (state.bodega || []).slice(0, 8);
+          if (mats.length && matPart) {
+            addMsg('bot', `¿A qué material te refieres con "${matPart}"? Toca uno y lo aprendo:`, mats.map(mat => ({
+              label: mat.name.slice(0, 26),
+              onClick: () => {
+                getMem().materials[norm(matPart)] = mat.name;
+                const delta = isOut ? -qty : qty;
+                mat.qty = Math.max(0, round2((Number(mat.qty) || 0) + delta));
+                saveState(); renderBodega(); updateDashboard();
+                addMsg('bot', `🧠 ¡Aprendido "${matPart}" → ${mat.name}! Existencia actualizada a ${mat.qty} ${mat.unit}.`);
+              }
+            })));
             return;
           }
         }
       }
 
-      // Fallback: explicar cómo pedir cambios de diseño a Gemini
-      addMsg('bot', 'Ese comando no lo reconozco como ajuste directo de datos. Si quieres cambiar el diseño, corregir un fallo del código o agregar una función nueva, toca el botón "Abrir Gemini ↗" aquí abajo: copio tu mensaje automáticamente para que solo lo pegues en nuestro chat.');
+      // Fallback interactivo: preguntar qué quiso hacer para aprender o abrir Gemini
+      addMsg('bot', `Aún no conozco "${txt}". ¿Qué quieres hacer con esto?`, [
+        { label: '📝 Guardarlo como Nota Urgente', onClick: () => runCommand('nota urgente ' + txt) },
+        { label: '💸 Es un Préstamo', onClick: () => openLoanPicker() },
+        { label: '❌ Es una Falta', onClick: () => openAbsentPicker() },
+        { label: '✨ Pedir cambio a Gemini', onClick: () => btnGemini.click() }
+      ]);
+    }
+
+    // Voz con Web Speech API (Chrome Android)
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (btnMic) {
+      if (!SpeechRec) {
+        btnMic.addEventListener('click', () => showToast('Usa el micrófono de tu teclado para dictar'));
+      } else {
+        let rec = null, listening = false;
+        btnMic.addEventListener('click', () => {
+          if (listening && rec) { rec.stop(); return; }
+          rec = new SpeechRec();
+          rec.lang = 'es-MX';
+          rec.interimResults = false;
+          listening = true;
+          btnMic.classList.add('listening');
+          rec.onresult = ev => {
+            const spoken = ev.results && ev.results[0] && ev.results[0][0] ? ev.results[0][0].transcript : '';
+            if (spoken) runCommand(spoken);
+          };
+          rec.onerror = () => { showToast('No se escuchó voz, intenta de nuevo'); };
+          rec.onend = () => { listening = false; btnMic.classList.remove('listening'); };
+          try { rec.start(); showToast('🎤 Escuchando...'); } catch { listening = false; btnMic.classList.remove('listening'); }
+        });
+      }
     }
 
     fab.addEventListener('click', () => {
